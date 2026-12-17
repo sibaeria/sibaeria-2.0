@@ -933,7 +933,9 @@ let campaignWrites=Promise.resolve();
 function persist(){if(!isMaster()||!room)return Promise.resolve(true);const data=JSON.parse(JSON.stringify(campaignSnapshot())),key='campaign:'+room;let localOK=false;try{localStorage.setItem('dnd-peer-save:'+room,JSON.stringify(data));localOK=true}catch{};const job=campaignWrites.catch(()=>{}).then(async()=>{try{await pdfStore(true,data,key);return true}catch(e){if(!localOK)notify('Salvataggio non riuscito: libera spazio nel browser e riprova prima di uscire.');return localOK}});campaignWrites=job;return job}
 async function loadCampaign(){let a=null,b=null;try{a=JSON.parse(localStorage.getItem('dnd-peer-save:'+room)||'null')}catch{}try{b=await pdfStore(false,null,'campaign:'+room)}catch{}return b&&(!a||(b.savedAt||0)>=(a.savedAt||0))?b:a}
 let saveTimer;function saveSoon(){clearTimeout(saveTimer);saveTimer=setTimeout(persist,300)}
-function apply(path,value){const missionBefore=path==='missions'?new Set(normalizeMissions(state.missions).map(m=>m.id)):null;const keys=path.split('/');if(!keys.every(validId)||(keys[0]==='tokens'&&keys.length>2&&!state.tokens[keys[1]]))return;let n=state;for(const k of keys.slice(0,-1)){if(!n[k]||typeof n[k]!=='object')n[k]={};n=n[k]}const key=keys[keys.length-1];if(value===null)delete n[key];else n[key]=value;if(keys[0]==='tokens'&&keys[2]==='hp'&&n.kind==='player'&&value?.current>0)n.saves=0;refresh(path);if(missionBefore&&room&&joined&&!campaignBusy){const added=normalizeMissions(state.missions).filter(m=>!missionBefore.has(m.id));if(added.length){playMissionBell();enqueueMissionNotices(added);}}if(keys[0]==='quotes')quoteSoundUpdate();if(isMaster()&&!['quotes','quoteRound','chat'].includes(keys[0]))saveSoon()}
+function apply(path,value){const tab=path==='missions'?'missions':path.startsWith('lore/')?path.slice(5):'';
+const before=(tab==='missions'||loreTabsPrivate.has(tab))&&room&&joined&&!campaignBusy?new Map(loreEntries(tab).map(e=>[e.id,e])):null;
+const keys=path.split('/');if(!keys.every(validId)||(keys[0]==='tokens'&&keys.length>2&&!state.tokens[keys[1]]))return;let n=state;for(const k of keys.slice(0,-1)){if(!n[k]||typeof n[k]!=='object')n[k]={};n=n[k]}const key=keys[keys.length-1];if(value===null)delete n[key];else n[key]=value;if(keys[0]==='tokens'&&keys[2]==='hp'&&n.kind==='player'&&value?.current>0)n.saves=0;refresh(path);if(before)updateArchiveNotices(tab,before);if(keys[0]==='quotes')quoteSoundUpdate();if(isMaster()&&!['quotes','quoteRound','chat'].includes(keys[0]))saveSoon()}
 function send(conn,message){
 if(!conn?.open)return false;
 if(conn===hostConn&&!['join','synced'].includes(message.type))message={...message,campaign:message.campaign??room};
@@ -1132,11 +1134,16 @@ function prepareDamageClip(id){
  if(!damageBuffers.has(id))damageBuffers.set(id,quoteAudio.decodeAudioData(Uint8Array.from(atob(damageClips[id]),c=>c.charCodeAt(0)).buffer).catch(()=>{damageBuffers.delete(id);return null}));
  return damageBuffers.get(id);
 }
-async function tableDamageSound(id){
+async function tableDamageSound(id,epoch){
  if(!tableAudioEnabled())return;
  const campaign=room,ctx=quoteAudio,buffer=await prepareDamageClip(id);
- if(!buffer||campaign!==room||ctx!==quoteAudio||!tableAudioEnabled())return;
- const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buffer;gain.gain.value=.67;src.connect(gain);gain.connect(ctx.destination);src.start();
+ if(epoch!==healthEpoch||!buffer||campaign!==room||ctx!==quoteAudio||!tableAudioEnabled())return;
+ const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buffer;gain.gain.value=.67;src.connect(gain);gain.connect(ctx.destination);
+ return new Promise(resolve=>{
+  healthSource=src;
+  src.onended=()=>{src.disconnect();gain.disconnect();if(healthSource===src)healthSource=null;resolve()};
+  src.start();
+ });
 }
 function tableVerdict(kind,delay=0){const due=Date.now()+delay*1000;if(!kind){tableTone(370,delay,.15,.13,'sine',300);return}try{if(!quoteAudio||quoteAudio.state!=='running')return;const match=diceHTML.match(/const verdictAudioData=(\{[^\n]*\});/);if(!match)throw Error('audio');if(!tableVerdicts){const data=JSON.parse(match[1]);tableVerdicts=Object.fromEntries(Object.entries(data).map(([k,v])=>[k,quoteAudio.decodeAudioData(Uint8Array.from(atob(v),c=>c.charCodeAt(0)).buffer).catch(()=>null)]))}const key=kind===20?'critical':'fumble';Promise.resolve(tableVerdicts[key]).then(buffer=>{if(!buffer||quoteAudio?.state!=='running'){tableVerdictFallback(kind,delay);return}const o=quoteAudio.createBufferSource(),g=quoteAudio.createGain();o.buffer=buffer;g.gain.value=.26;o.connect(g);g.connect(quoteAudio.destination);const wait=Math.max(0,(due-Date.now())/1000);tableBusyUntil=Math.max(tableBusyUntil,Date.now()+wait*1000+buffer.duration*1000+100);o.start(quoteAudio.currentTime+wait);if(healthAudioQueue.length)flushHealthAudio();o.onended=()=>{o.disconnect();g.disconnect()}}).catch(()=>tableVerdictFallback(kind,delay))}catch{tableVerdictFallback(kind,delay)}}
 function tableVerdictFallback(kind,d=0){if(kind===20)[523,659,784,1047].forEach((hz,i)=>tableTone(hz,d+i*.11,.4,.035,'triangle'));else{tableTone(145,d,.65,.055,'triangle',48);tableTone(95,d+.17,.7,.032,'sine',35)}}
@@ -1145,8 +1152,41 @@ function tableHealSound(){// Cork pop and liquid glugs only.
 function tableDownSound(){tableTone(142,0,.26,.045,'triangle',58);tableTone(92,.045,.23,.022,'sine',39)}
 function tableChatSound(){tableTone(740,0,.075,.035,'triangle',620);tableTone(950,.09,.10,.032,'sine',820)}
 function tableAudioEnabled(){if(!quoteAudio||quoteAudio.state!=='running')return false;try{return localStorage.getItem('fato-sound')!=='off'}catch{return true}}
-function queueHealthAudio(sound){healthAudioQueue.push(sound);flushHealthAudio()}
-function flushHealthAudio(){clearTimeout(healthAudioTimer);if(!healthAudioQueue.length)return;const delay=Math.max(tableBusyUntil,localMasterBusyUntil,healthNextAt)-Date.now();if(delay>0){healthAudioTimer=setTimeout(flushHealthAudio,delay+25);return}const sound=healthAudioQueue.shift();if(tableAudioEnabled())(sound==='heal'?tableHealSound:sound==='down'?tableDownSound:tableDamageSound)(sound);healthNextAt=Date.now()+(sound==='heal'?560:300);if(healthAudioQueue.length)healthAudioTimer=setTimeout(flushHealthAudio,healthNextAt-Date.now());}
+let healthSource=null,healthEpoch=0,healthPlaying='',lastHealthKind='',lastHealthAt=0;
+const healthKind=s=>typeof s==='number'?'damage':s;
+function queueHealthAudio(sound){
+ if(!tableAudioEnabled())return;
+ const kind=healthKind(sound),now=Date.now();
+ // Una sola variazione in attesa, più l'eventuale avviso di caduta.
+ if(kind==='down'){
+  if(healthPlaying!=='down'&&!healthAudioQueue.includes('down'))healthAudioQueue.push(sound);
+ }else{
+  const repeat=kind===lastHealthKind&&now-lastHealthAt<500;
+  lastHealthKind=kind;lastHealthAt=now;
+  if(repeat)return;
+  healthAudioQueue=healthAudioQueue.filter(s=>s==='down');
+  if(kind!==healthPlaying)healthAudioQueue.push(sound);
+ }
+ flushHealthAudio();
+}
+async function flushHealthAudio(){
+ clearTimeout(healthAudioTimer);
+ if(healthPlaying||!healthAudioQueue.length)return;
+ const delay=Math.max(tableBusyUntil,localMasterBusyUntil,healthNextAt)-Date.now();
+ if(delay>0){healthAudioTimer=setTimeout(flushHealthAudio,delay+25);return}
+ if(!tableAudioEnabled()){healthAudioQueue=[];return}
+ const sound=healthAudioQueue.shift(),epoch=healthEpoch;
+ healthPlaying=healthKind(sound);
+ try{
+  if(healthPlaying==='damage')await tableDamageSound(sound,epoch);
+  else{
+   (sound==='heal'?tableHealSound:tableDownSound)();
+   await new Promise(resolve=>setTimeout(resolve,sound==='heal'?560:310));
+  }
+ }finally{
+  if(epoch===healthEpoch){healthPlaying='';healthNextAt=Date.now()+35;flushHealthAudio()}
+ }
+}
 function verdictLength(natural){return natural===20?4200:natural===1?4000:200;}
 function playTableEvent(m){if(!m||m.campaign!==room||!validId(m.event)||tableAudioSeen.has(m.event))return;tableAudioSeen.add(m.event);if(tableAudioSeen.size>256)tableAudioSeen.delete(tableAudioSeen.values().next().value);if(m.sound==='damage'||m.sound==='heal'||m.sound==='down'){queueHealthAudio(m.sound==='damage'?([3,4,5].includes(m.clip)?m.clip:nextDamageClip()):m.sound);return}const natural=Array.isArray(m.naturals)&&m.naturals.includes(20)?20:Array.isArray(m.naturals)&&m.naturals.includes(1)?1:null;const now=Date.now();if(m.sound==='roll'){tableBusyUntil=Math.max(tableBusyUntil,now+2300);if(tableAudioEnabled())tableRollSound();}else if(m.sound==='result'||m.sound==='full'){const d=m.sound==='full'?1.95:0;tableBusyUntil=Math.max(tableBusyUntil,now+d*1000+verdictLength(natural));if(tableAudioEnabled()){if(m.sound==='full')tableRollSound();tableVerdict(natural,d);}}if(healthAudioQueue.length)flushHealthAudio();}
 function emitTableSound(sound,naturals=[],skip=null){if(!isMaster()||!room||campaignBusy)return;const m={type:'tableAudio',campaign:room,event:randomId(),sound,naturals,skip};if(sound==='damage')m.clip=nextDamageClip();playTableEvent(m);broadcastMessage(m)}
@@ -1645,7 +1685,7 @@ function campaignPacket(){return {type:'snapshot',campaign:room&&!campaignBusy?{
 function setGameBlocked(blocked){for(const el of [document.querySelector('header'),$('viewport')])el.inert=blocked;}
 function canLaunchCampaign(){return hostOpen||(!duplicateMasterNotice&&(offlineCampaignReady||navigator.onLine===false||location.protocol==='file:'));}
 function renderWaiting(){if(!joined)return;syncChatAccess();const master=isMaster(),waiting=!room||campaignBusy||(!master&&localMode);$('waitingRoom').hidden=!waiting;setGameBlocked(waiting);$('waitingMaster').hidden=!master;$('waitingMessage').textContent=master?'Seleziona una campagna e avviala per i giocatori autorizzati.':guestPaused?'Accesso non autorizzato. Puoi inviare una nuova richiesta.':guestAwaiting?'Richiesta inviata. Il Master deve accettarti dal pulsante Online.':localMode?'In attesa del collegamento al Master…':'Accesso autorizzato. Entrerai quando il Master avvierà la campagna.';$('waitingState').textContent=master?(hostOpen?'● Sala online':networkDetail):guestAwaiting?'● Connesso · in attesa di autorizzazione':localMode?networkDetail:'● Accesso autorizzato';$('waitingOnline').textContent=$('status').textContent;$('waitingOnline').classList.toggle('hasRequests',pendingGuests.size>0);$('waitingRetry').hidden=master?hostOpen:!localMode; $('waitingRetry').textContent=guestAwaiting?'Invia nuovamente la richiesta':'Riprova connessione';const list=$('waitingRoster');list.replaceChildren();const names=roster.length?roster:[identity?.name].filter(Boolean);for(const name of names){const row=document.createElement('div');row.textContent=name+(name===identity?.name?' · Tu':'');list.append(row)}$('campaignLaunch').disabled=!master||!canLaunchCampaign()||campaignBusy||!$('campaignSelect').value;$('campaignCreate').disabled=campaignBusy;if($('presenceDialog').open)renderPendingGuests();}
-function resetCampaignUI(){initiativeRetries.clear();guestInitiativeRetry=null;if(missionBellSource){try{missionBellSource.stop()}catch{}missionBellSource=null;}clearTokenClick();privateDiceRoll=null;lorePlayerPreview=false;loreCategoryOpen=false;loreSelected=null;loreEditing=false;loreDraftNew=false;resetMapZoom();resetChatView();clearMapPings();resetMissionEditor();clearCombat();clearSharedRolls();clearTimeout(healthAudioTimer);healthAudioQueue=[];damageBag.length=0;tableBusyUntil=localMasterBusyUntil=healthNextAt=0;tableStartTimes.clear();tableAudioSeen.clear();if($('sheetDialog').open){if(!sheetReadonly)void pdfSave();pdfSession++;pdfClearView();}clearTimeout(pdfSaveTimer);for(const d of document.querySelectorAll('dialog[open]'))d.close();for(const id of panelIds)closePanel(id,false);$('rollWorkspace').hidden=true;selected=null;drag=null;for(const r of tokenRolls.values())clearTimeout(r.timer);tokenRolls.clear();dicePending=null;diceLastLocal=null;diceTicket='';diceAutomatic=false;clearTimeout(diceBridgeTimer);if(diceFrameStarted){diceFrameStarted=false;$('diceFrame').removeAttribute('srcdoc');$('diceFrame').src='about:blank';}pendingQuote=null;quoteDraft='';quoteEditing=false;promptedRequest=null;lastResultRequest=null;authorizedInitiativeRequest=null;}
+function resetCampaignUI(){initiativeRetries.clear();guestInitiativeRetry=null;if(missionBellSource){try{missionBellSource.stop()}catch{}missionBellSource=null;}clearTokenClick();privateDiceRoll=null;lorePlayerPreview=false;loreCategoryOpen=false;loreSelected=null;loreEditing=false;loreDraftNew=false;resetMapZoom();resetChatView();clearMapPings();resetMissionEditor();clearCombat();clearSharedRolls();clearTimeout(healthAudioTimer);healthEpoch++;healthSource?.stop();healthSource=null;healthPlaying=lastHealthKind="";lastHealthAt=0;healthAudioQueue=[];damageBag.length=0;tableBusyUntil=localMasterBusyUntil=healthNextAt=0;tableStartTimes.clear();tableAudioSeen.clear();if($('sheetDialog').open){if(!sheetReadonly)void pdfSave();pdfSession++;pdfClearView();}clearTimeout(pdfSaveTimer);for(const d of document.querySelectorAll('dialog[open]'))d.close();for(const id of panelIds)closePanel(id,false);$('rollWorkspace').hidden=true;selected=null;drag=null;for(const r of tokenRolls.values())clearTimeout(r.timer);tokenRolls.clear();dicePending=null;diceLastLocal=null;diceTicket='';diceAutomatic=false;clearTimeout(diceBridgeTimer);if(diceFrameStarted){diceFrameStarted=false;$('diceFrame').removeAttribute('srcdoc');$('diceFrame').src='about:blank';}pendingQuote=null;quoteDraft='';quoteEditing=false;promptedRequest=null;lastResultRequest=null;authorizedInitiativeRequest=null;}
 function receiveCampaignSnapshot(m){const next=validId(m.campaign?.id)?m.campaign.id:'';if(next!==room)resetCampaignUI();room=next;campaignName=next?String(m.campaign.name||next).slice(0,80):'';state=m.state;guestInitiativeRetry=null;/* Una fotografia della campagna non è una nuova richiesta di iniziativa. */authorizedInitiativeRequest=null;promptedRequest=state.initiative?.request??null;lastResultRequest=promptedRequest;if($('initiativePrompt').open)$('initiativePrompt').close();state.worldClock=next?worldClockAnchor(state.worldClock?.seconds):null;state.missions=normalizeMissions(state.missions);state.chat=[];resetChatView();lastSoundQuote=quoteList().at(-1)?.id??null;campaignOptions();refresh();roleUI();renderWaiting();fit();}
 function sendCampaignSnapshot(){const packet=campaignPacket();for(const entry of connections.values())if(entry.ready){if(!send(entry.conn,packet))entry.conn.close();}}
 async function launchCampaign(id){if(!isMaster()||!canLaunchCampaign()||room||campaignBusy||!validId(id)||!Object.hasOwn(campaignList,id))return;campaignBusy=true;renderWaiting();$('waitingError').textContent='';try{await campaignWrites;room=id;campaignName=campaignList[id];const saved=await loadCampaign();state=freshState();state.master=uid;state.worldClock=worldClockAnchor(saved?.worldClockSeconds);previousPositions.clear();if(saved){state.map=saved.map||null;state.chat=[];state.missions=normalizeMissions(saved.missions);state.grid=saved.grid||state.grid;state.lore={...state.lore,...(saved.lore||{})};if(saved.initiative&&Array.isArray(saved.initiative.order)&&saved.initiative.responses)state.initiative=saved.initiative;for(const [id,t] of Object.entries(saved.tokens||{})){if(t.kind==='npc'&&!t.initiativeOnly){const {health,...rest}=t;state.tokens[id]={...rest,hp:normalizeHP(rest.hp,'npc')}}else if(t.kind==='player'&&(!t.secondary||t.hp?.current>0))previousPositions.set(id,{...t,hp:normalizeHP(t.hp)})}}for(const entry of connections.values())if(entry.ready)restoreGuest(entry);state.initiative=normalizeInitiativeGroups(state.initiative);resetCampaignUI();campaignBusy=false;campaignOptions();refresh();roleUI();renderChatHistory();sendCampaignSnapshot();updateCount();saveSoon();fit();}catch(e){room='';campaignName='';state=freshState();state.master=uid;previousPositions.clear();campaignBusy=false;campaignOptions();refresh();sendCampaignSnapshot();$('waitingError').textContent='Avvio non riuscito: '+e.message;}finally{campaignBusy=false;renderWaiting();}}
@@ -1673,11 +1713,57 @@ $('chatForm').onsubmit=e=>{e.preventDefault();const input=$('chatInput'),text=in
 // Dati permanenti: missions usa lo stesso salvataggio locale della campagna.
 function normalizeMissions(value){return Array.isArray(value)?value.filter(m=>m&&validId(m.id)&&typeof m.title==='string'&&typeof (m.description??m.text)==='string').map(m=>({id:m.id,title:m.title.slice(0,120),description:m.description??m.text,done:m.done===true,aliases:Array.isArray(m.aliases)?m.aliases.filter(x=>typeof x==='string'):[],photos:[],documents:Array.isArray(m.documents)?m.documents.filter(d=>d&&typeof d.name==='string'&&typeof d.data==='string'):[]})).sort((a,b)=>Number(a.done)-Number(b.done)):[]}
 let missionNoticeTimer=null,missionNoticeActive=null,missionNoticeQueue=[];
-function resetMissionEditor(){clearTimeout(missionNoticeTimer);missionNoticeTimer=null;missionNoticeActive=null;missionNoticeQueue=[];$('missionNotice').hidden=true;}
-function nextMissionNotice(){clearTimeout(missionNoticeTimer);missionNoticeTimer=null;missionNoticeActive=missionNoticeQueue.shift()||null;const popup=$('missionNotice');if(!missionNoticeActive||missionNoticeActive.campaign!==room){popup.hidden=true;missionNoticeActive=null;return;}const m=missionNoticeActive;$('missionNoticeTitle').textContent=m.title;$('missionNoticeText').textContent=m.description;popup.hidden=false;missionNoticeTimer=setTimeout(nextMissionNotice,10000);}
-function enqueueMissionNotices(missions){for(const m of missions)missionNoticeQueue.push({id:m.id,title:m.title,description:m.description,campaign:room});if(!missionNoticeActive)nextMissionNotice();}
-$('missionNotice').onclick=()=>{const m=missionNoticeActive;if(!m||m.campaign!==room||!chatAllowed()||!loreEntries('missions').some(e=>e.id===m.id)||!loreLeave())return;const dialog=$('loreDialog');lorePlayerPreview=false;loreTab='missions';loreCategoryOpen=true;loreSelected=m.id;loreEditing=false;loreDraftNew=false;loreRender();if(!dialog.open)dialog.showModal();dialog.scrollTop=0;};
-
+function resetMissionEditor(){clearTimeout(missionNoticeTimer);missionNoticeTimer=null;missionNoticeActive=null;missionNoticeQueue=[];nextMissionNotice();}
+function noticeEntry(m){
+ if(!m||m.campaign!==room)return;
+ return loreEntries(m.tab).find(e=>e.id===m.id&&!e.locked&&(m.tab!=='missions'||!!e.done===m.done));
+}
+function updateArchiveNotices(tab,before){
+ const missions=tab==='missions',entries=loreEntries(tab);
+ const current=new Map(entries.map(e=>[e.id,e]));
+ const valid=m=>{const e=current.get(m.id);return m.tab!==tab||!!e&&!e.locked&&(!missions||!!e.done===m.done)};
+ missionNoticeQueue=missionNoticeQueue.filter(valid);
+ for(const e of entries){
+  const old=before.get(e.id);
+  if(e.locked||(old&&!(missions?e.done&&!old.done:old.locked)))continue;
+  const label=missions?(e.done?'Missione completata':'Nuova missione'):
+    (old?'Scheda sbloccata':'Nuova scheda')+' · '+loreCategories[tab].label;
+  missionNoticeQueue.push({tab,id:e.id,campaign:room,label,done:!!e.done});
+ }
+ if(!missionNoticeActive||!valid(missionNoticeActive))nextMissionNotice();
+ else if(missionNoticeActive.tab===tab)renderArchiveNotice(missionNoticeActive,current.get(missionNoticeActive.id));
+}
+function renderArchiveNotice(m,e){
+ const popup=$('missionNotice'),link=m.tab==='missions'?'Apri missione':'Apri scheda';
+ popup.querySelector('.missionNoticeEyebrow').textContent='✦ '+m.label;
+ popup.querySelector('.missionNoticeLink').textContent=link+' ›';
+ popup.setAttribute('aria-label',m.label+' · '+e.title+' · '+link);
+ $('missionNoticeTitle').textContent=e.title;
+ $('missionNoticeText').textContent=e.text||'';
+ popup.hidden=false;
+}
+function nextMissionNotice(){
+ clearTimeout(missionNoticeTimer);
+ let e;
+ while((missionNoticeActive=missionNoticeQueue.shift()||null)){
+  e=noticeEntry(missionNoticeActive);
+  if(e)break;
+ }
+ if(!e){
+  const popup=$('missionNotice');popup.hidden=true;popup.removeAttribute('aria-label');
+  $('missionNoticeTitle').textContent=$('missionNoticeText').textContent='';return;
+ }
+ renderArchiveNotice(missionNoticeActive,e);
+ $('missionNoticeText').scrollTop=0;
+ playMissionBell();
+ missionNoticeTimer=setTimeout(nextMissionNotice,10000);
+}
+$('missionNotice').onclick=()=>{
+ const m=missionNoticeActive;
+ if(!noticeEntry(m)||!chatAllowed()||!loreLeave())return;
+ const dialog=$('loreDialog');lorePlayerPreview=false;loreTab=m.tab;loreCategoryOpen=true;loreSelected=m.id;
+ loreRender();if(!dialog.open)dialog.showModal();dialog.scrollTop=0;
+};
 onValue(R('missions'),()=>{if($('loreDialog').open&&!isMaster()&&loreCategoryOpen)loreRender()});
 // Indicatori sulla mappa: coordinate normalizzate, colore deciso dal Master.
 // La preferenza personale è salvata localmente; il simbolo è condiviso con tutti.
@@ -1816,6 +1902,9 @@ for(const layer of document.querySelectorAll('.auroraAtmosphere')){
 </script>
 </body>
 </html>
+
+
+
 
 
 
