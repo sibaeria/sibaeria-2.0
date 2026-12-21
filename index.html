@@ -217,6 +217,9 @@ button:not(.swatch):not(.token):not(.loreCard):not(.brand):not(.pdfNote):not(.pd
 @media(max-width:670px){.questGrid{grid-template-columns:minmax(0,1fr)}.questBox{padding:9px 6px}.questBox h3{font-size:14px}}#loreDialog:not(.missionArchive) #loreFloralFooter{padding:0 6px;border:0;margin:6px 0 0;min-height:0;background:radial-gradient(ellipse,#bc8d4a12,transparent 70%)}#loreDialog:not(.missionArchive) #loreFloralFooter:before,#loreDialog:not(.missionArchive) #loreFloralFooter:after,#loreDialog:not(.missionArchive) #loreFloralFooter .loreBotanical,.missionArchive .roseVines{display:none}.roseVines{display:block;width:min(100%,650px);height:auto;color:#c5a36d;opacity:.91}</style>
 <style>.token[data-wound]:not([data-wound=""]) .woundRing,.sampleFrame .woundRing{position:absolute;width:115%;height:115%;left:-7.5%;top:-7.5%;pointer-events:none;z-index:3;color:var(--owner-color,#dfbc81)}
 #pieces .token.framed[data-wound]:not([data-wound=""]),#board .token[data-wound]:not([data-wound=""]){border-color:transparent!important;background-clip:padding-box!important}
+#pieces .token.framed[data-wound]:not([data-wound=""]):not(.integratedArt){background:transparent!important}
+#pieces .token.framed[data-wound]:not([data-wound=""]):not(.integratedArt) .portrait{inset:2.5%;width:95%;height:95%}
+#pieces .token.framed.integratedArt[data-wound]:not([data-wound=""]):not(.invisible):not(.glyphToken){box-shadow:0 2px 6px #0008!important}
 #loreList[data-category="missions"] .loreCard.loreLocked{display:grid!important;grid-template-columns:1fr;grid-template-rows:1fr;place-items:center;place-content:center;padding:0}
 .attackLine{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none;filter:drop-shadow(0 1px 2px #351200);animation:fadeLink 3.6s both;fill:#ffdc89}
 .attackLine path:first-child{fill:none;stroke:#ffe09a;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
