@@ -241,11 +241,14 @@ button:not(.swatch):not(.token):not(.loreCard):not(.brand):not(.pdfNote):not(.pd
 #pieces .tokenNameplate:has(.tokenVitals) .tokenNameText:not(:empty){padding:3px 7px;border-radius:6px;border:1px solid #bdb3914d;background:#281e13f2}
 #pieces .token .tokenVitals{position:static;transform:none;font-size:clamp(9px,calc(7px + var(--token-size)*.06),21px)}
 #pieces .token .tokenVital{font-size:inherit;line-height:1.25;min-width:3.55em;min-height:1.8em;padding:.16em .4em}
-#pieces .token.customNpc .woundOutline{position:absolute;inset:-8%;width:116%;height:116%;pointer-events:none;z-index:1;color:var(--owner-color);--gap:0deg;mask-image:repeating-conic-gradient(from 13deg,transparent 0 var(--gap),black var(--gap) 51.43deg)}
-#pieces .customNpc[data-wound="cracked"] .woundOutline{--gap:3deg}
-#pieces .customNpc[data-wound="chipped"] .woundOutline{--gap:9deg}
-#pieces .customNpc[data-wound="shattered"] .woundOutline{--gap:19deg}
-#pieces .customNpc[data-wound="broken"] .woundOutline{--gap:34deg}
+#pieces .token.customNpc .woundOutline{position:absolute;inset:-8%;width:116%;height:116%;pointer-events:none;z-index:1}
+#loreList[data-category="missions"] .missionSeal:has(.loreMasterLock){display:inline-flex;align-items:center;justify-content:center;gap:5px}
+#loreList .missionSeal .loreMasterLock{position:static;background:none;width:15px;height:15px;padding:0;flex:none;color:inherit}
+#loreDialog #missionReadStatus #loreLock{padding:0!important;min-height:30px;width:30px;height:30px;flex:none}
+@media(max-width:520px){
+ #loreDialog.missionArchive #loreDetailNav.missionReadNav:has(#loreLock:not([hidden])){display:flex;flex-wrap:wrap;justify-content:center}
+ #loreDialog.missionArchive #loreDetailNav.missionReadNav:has(#loreLock:not([hidden])) #missionReadStatus{flex-wrap:wrap;min-width:0;max-width:100%}
+}
 #pieces .token.customNpc:not(.targeted):not(.invisible):not(.zeroHP):not([data-condition]):not(.prone) .portrait{filter:none!important}
 .initiativeNames .turnLabel{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .initiativeNames .turnCount{flex:none;font-weight:bold;color:#ffda90;white-space:nowrap}
@@ -827,15 +830,19 @@ function woundStage(t){
  return r===0?'broken':r<=.25?'shattered':r<=.5?'chipped':r<=.75?'cracked':'intact';
 }
 const frameCache=new Map();
-function frameArt(stage){
- if(frameCache.has(stage))return frameCache.get(stage);
+function frameBreaks(stage){
  const level=['intact','cracked','chipped','shattered','broken'].indexOf(stage);
  const breaks=[[-146,1,1,5,10,19],[-100,2,0,1,3,10],[-52,-1,1,9,16,24],[4,1,0,1,5,15],[61,-1,0,4,10,21],[114,1,1,3,5,10],[160,-1,0,1,13,22]].filter(row=>row[level+1]&&level>0);
+ return breaks.map(row=>[row[0],row[1],row[level+1]]);
+}
+function frameArt(stage){
+ if(frameCache.has(stage))return frameCache.get(stage);
+ const breaks=frameBreaks(stage);
  const point=(a,r)=>[Math.cos(a*Math.PI/180)*r,Math.sin(a*Math.PI/180)*r].map(n=>Number(n.toFixed(2))).join(' ');
  let body='',light='',shade='';
  if(!breaks.length)body='M-50 0A50 50 0 1 0 50 0A50 50 0 1 0 -50 0M-42 0A42 42 0 1 1 42 0A42 42 0 1 1 -42 0';
- else breaks.forEach(([a,k,...width],i)=>{
-  const next=breaks[(i+1)%breaks.length],start=a+width[level-1],end=next[0]-next[level+1]+(i===breaks.length-1?360:0),j=next[1];
+ else breaks.forEach(([a,k,width],i)=>{
+  const next=breaks[(i+1)%breaks.length],start=a+width,end=next[0]-next[2]+(i===breaks.length-1?360:0),j=next[1];
   const edge=(x,d)=>'L'+point(x+3*d,47)+'L'+point(x-d,45);
   body+='M'+point(start,50)+'A50 50 0 0 1 '+point(end,50)+edge(end,j)+'L'+point(end+2*j,42)+'A42 42 0 0 0 '+point(start+2*k,42)+'L'+point(start-k,45)+'L'+point(start+3*k,47)+'Z';
   light+='M'+point(start,50)+'L'+point(start+3*k,47)+'L'+point(start+5,48)+'Z';
@@ -844,23 +851,70 @@ function frameArt(stage){
  const svg='<svg class="woundRing" viewBox="-51 -51 102 102" aria-hidden="true"><path d="'+body+'" fill="currentColor" fill-rule="evenodd" stroke="#291c18" stroke-width="1.2"/><path d="'+light+'" fill="#fff3cd"/><path d="'+shade+'" fill="#432b20" opacity=".8"/></svg>';
  frameCache.set(stage,svg);return svg
 }
-let outlineSeq=0;
+// La distanza dai pixel opachi determina lo spessore anche sulle sagome concave.
+const outlineFields=new WeakMap();
+function outlineField(img){
+ const cached=outlineFields.get(img),src=img.getAttribute('src');
+ if(cached?.src===src)return cached;
+ const side=348,pad=24,scale=300/Math.max(img.naturalWidth,img.naturalHeight);
+ const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+ const tmp=document.createElement('canvas');tmp.width=tmp.height=side;
+ const ctx=tmp.getContext('2d');ctx.drawImage(img,(side-w)/2,(side-h)/2,w,h);
+ const alpha=ctx.getImageData(0,0,side,side).data,d=new Float32Array(side*side).fill(999);
+ let left=side,right=0,top=side,bottom=0;
+ for(let y=pad;y<side-pad;y++)for(let x=pad;x<side-pad;x++){
+  const i=y*side+x;if(alpha[4*i+3]<100)continue;
+  d[i]=0;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y)
+ }
+ for(const step of [1,-1]){
+  const row=side*step;
+  for(let y=step>0?1:side-2;y>0&&y<side-1;y+=step)
+   for(let x=step>0?1:side-2;x>0&&x<side-1;x+=step){
+    const i=y*side+x;
+    d[i]=Math.min(d[i],d[i-step]+1,d[i-row]+1,d[i-row-step]+Math.SQRT2,d[i-row+step]+Math.SQRT2)
+   }
+ }
+ const field={src,d,side,cx:(left+right)/2,cy:(top+bottom)/2};
+ outlineFields.set(img,field);return field
+}
+function drawContour(canvas,img,stage,color){
+ const {side,d,cx,cy}=outlineField(img),cuts=frameBreaks(stage);
+ canvas.width=canvas.height=side;
+ const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(side,side),out=pixels.data;
+ const base=parseInt(color.slice(1),16),rim=0x291c18,light=0xfff3cd,shade=0x432b20;
+ for(let i=0;i<d.length;i++){
+  const r=d[i];if(!r||r>20)continue;
+  const x=i%side-cx,y=Math.floor(i/side)-cy;
+  const angle=Math.atan2(y,x)*180/Math.PI;
+  const depth=(20-r)/20;
+  // Due cambi di direzione per ogni frattura, come sul bordo circolare.
+  const bend=depth<.375?depth*8:depth<.625?3-16*(depth-.375):-1+8*(depth-.625);
+  let ink=r<=2||r>=18?rim:base,skip=false;
+  for(const [a,k,gap] of cuts){
+   const delta=(angle-a-k*bend+540)%360-180,dist=Math.abs(delta)-gap;
+   if(dist<0){skip=true;break}
+   if(dist<.9){ink=rim;break}
+   if(r>10&&r<18&&dist<1+(1-Math.abs(r-14)/4)*4)ink=delta>0?light:shade
+  }
+  if(skip)continue;
+  out[i*4]=ink>>16;out[i*4+1]=(ink>>8)&255;out[i*4+2]=ink&255;out[i*4+3]=255
+ }
+ ctx.putImageData(pixels,0,0)
+}
 function paintWound(el,t){
  const stage=woundStage(t),custom=el.classList.contains('customNpc')&&el.classList.contains('hasPortrait');
- const old=el.querySelector('.woundRing,.woundOutline');
- if(el.dataset.wound===stage&&(!stage||(custom?old?.querySelector('image')?.getAttribute('href')===t.image:old?.classList.contains('woundRing'))))return;
- el.dataset.wound=stage;old?.remove();
+ const old=el.querySelector('.woundRing,.woundOutline'),img=el.children[3];
+ const color=validColor(t.color)?t.color:'#d6b477';
+ if(el.dataset.wound===stage&&(!stage||(custom?old?.source===t.image&&old.tint===color:old?.classList.contains('woundRing'))))return;
+ el.dataset.wound=stage;old?.remove();img.onload=null;
  if(!stage)return;
  if(!custom){el.insertAdjacentHTML('beforeend',frameArt(stage));return}
- // Dilata solo il canale alfa e sottrai la sagoma originale.
- const id='npcEdge'+(++outlineSeq);
- el.insertAdjacentHTML('beforeend',`<svg class="woundOutline" viewBox="-8 -8 116 116" aria-hidden="true">
- <defs><filter id="${id}" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
- <feMorphology in="SourceAlpha" operator="dilate" radius="4" result="outer"/>
- <feComposite in="outer" in2="SourceAlpha" operator="out" result="edge"/>
- <feFlood flood-color="currentColor"/><feComposite in2="edge" operator="in"/>
- </filter></defs><image width="100" height="100" preserveAspectRatio="xMidYMid meet" filter="url(#${id})"/></svg>`);
- el.lastElementChild.querySelector('image').setAttribute('href',t.image);
+ const canvas=document.createElement('canvas');canvas.className='woundOutline';canvas.setAttribute('aria-hidden','true');
+ canvas.source=t.image;canvas.tint=color;el.append(canvas);
+ const paint=()=>{
+  if(canvas.parentNode===el&&img.naturalWidth&&img.getAttribute('src')===canvas.source)drawContour(canvas,img,stage,color)
+ };
+ if(img.complete&&img.naturalWidth)paint();else img.onload=paint
 }
 function attackLine(actor,id){
  const board=$('board');
@@ -1500,14 +1554,26 @@ let loreCategoryOpen=false,loreSelected=null,loreDraftPhotos=[],loreDraftDocs=[]
 function loreCanEdit(){return isMaster()&&!lorePlayerPreview;}
 const loreCategories={story:{label:'Storia',singular:'storia',plural:'storie',create:'Nuova storia',button:'loreStory'},characters:{label:'Personaggi',singular:'personaggio',plural:'personaggi',create:'Nuovo personaggio',button:'loreCharacters'},enemies:{label:'Nemici',singular:'nemico',plural:'nemici',create:'Nuovo nemico',button:'loreEnemies'},missions:{label:'Missioni',singular:'missione',plural:'missioni',create:'Nuova missione',button:'loreMissions'}};
 function loreEntries(tab=loreTab){if(tab==='missions'){const rows=normalizeMissions(state.missions);return (loreCanEdit()?rows:publicMissions(rows)).map(m=>({...m,text:m.description}))}const v=state.lore?.[tab];return Array.isArray(v)?(loreCanEdit()||!loreTabsPrivate.has(tab)?v:publicLoreEntries(v)):typeof v==='string'&&v?[{id:'legacy-'+tab,title:loreCategories[tab].label,text:v,photos:[]}]:[]}
-function loreNorm(value){return String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
-const loreCommon=new Set('il lo la i gli le un uno una di del dello della dei degli delle da dal dalla de d a al alla alle e o in nel nella con per su re regina principe principessa imperatore imperatrice signore signora lord lady cavaliere cavaliera cavalieri leggendario leggendaria grande gran sommo somma piccolo piccola giovane vecchio vecchia sorella fratello madre padre maestro maestra monaco monaca sacerdote sacerdotessa santo santa san capitano comandante generale conte contessa duca duchessa arcimago arcangelo angelo mago maga guardiano guardiana dio dea divinita antico antica drago dragon demone creatura nemico personaggio storia cronache mondo battaglia guerra caduta ascesa regno foresta citta morte vita luce ombra oscurita oscuro oscura nero nera bianco bianca rosso rossa primo prima ultimo ultima'.split(' '));
-function loreTitleAliases(entry,tab){const full=loreNorm(entry.title),explicit=(Array.isArray(entry.aliases)?entry.aliases:[]).map(loreNorm).filter(Boolean);const words=full.split(' ').filter(Boolean);const core=words.filter(w=>!loreCommon.has(w));const derived=[];if(tab==='story'&&['il','lo','la','i','gli','le','un','uno','una'].includes(words[0])&&words.length>=3)derived.push(words.slice(1).join(' '));if(core.length&&core.join(' ')!==full)derived.push(core.join(' '));if(tab!=='story')for(const w of core)if(w.length>=3)derived.push(w);return {full,explicit:[...new Set(explicit)],derived:[...new Set(derived)].filter(x=>x.length>=3)}}
-function loreMentionIndex(all){const rows=all.map(x=>({...x,...loreTitleAliases(x.e,x.tab)}));const owners=new Map();for(const r of rows)for(const key of new Set([r.full,...r.explicit,...r.derived].filter(Boolean))){if(!owners.has(key))owners.set(key,new Set());owners.get(key).add(r)}return rows.map(r=>({...r,terms:[...new Set([r.full,...r.explicit,...r.derived.filter(a=>owners.get(a)?.size===1)])].filter(Boolean)}))}
+function mentionText(value){
+ return String(value??'').normalize('NFC').toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/gu,' ').trim()
+}
+function loreMentionIndex(all){
+ return all.map(row=>{
+  const e=row.e,terms=[...new Set([e.title,...(Array.isArray(e.aliases)?e.aliases:[])].map(mentionText).filter(Boolean))];
+  return {...row,terms}
+ })
+}
 function mentionMatcher(entry,includeTitle=false){
- const text=' '+loreNorm(entry?.text)+' ';
- const title=includeTitle?' '+loreNorm(entry?.title)+' ':'';
- return row=>row.terms.some(term=>text.includes(' '+term+' ')||title.includes(' '+term+' '));
+ const fields=[mentionText(entry?.text)];
+ if(includeTitle)fields.push(mentionText(entry?.title));
+ const word=/[\p{L}\p{M}\p{N}_]/u;
+ return row=>row.terms.some(term=>fields.some(text=>{
+  for(let i=text.indexOf(term);i!==-1;i=text.indexOf(term,i+1)){
+   const end=i+term.length;
+   if(!word.test(text.slice(Math.max(0,i-2),i).match(/.$/u)?.[0]||'')&&!word.test(text.slice(end,end+2).match(/^./u)?.[0]||''))return true
+  }
+  return false
+ }))
 }
 let loreMentionPager=null;
 function setupLoreMentionPager(enabled){
@@ -1568,7 +1634,7 @@ function missionSections(list,entries,master,index){
   box.append(title,grid);list.append(box);
  }
 }
-function loreCardEntry(e,master,index,notice=false){const category=notice?'missions':loreTab;const card=document.createElement(notice?'span':'button');if(!notice)card.type='button';card.className='loreCard';if(loreTabsPrivate.has(category)&&e.locked&&!master){card.classList.add('loreLocked');card.disabled=true;card.setAttribute('aria-label','Scheda bloccata');const lock=document.createElement('span');lock.className='loreLockIcon';lock.setAttribute('aria-hidden','true');lock.append(loreLockIcon());card.append(lock);return card;}if(loreTabsPrivate.has(category)&&e.locked){const lock=document.createElement('span');lock.className='loreMasterLock';lock.append(loreLockIcon());lock.title='Nascosta ai giocatori';card.append(lock);}const cardName=e.title||'Senza titolo';card.setAttribute('aria-label',cardName);if(category!=='missions'&&e.photos?.[0]){const im=new Image();im.src=e.photos[0];im.alt='';im.draggable=false;card.append(im)}else card.classList.add('noPhoto');const body=document.createElement(notice?'span':'div');body.className='cardText';const title=document.createElement('strong');title.textContent=cardName;body.append(title);if(category==='missions'){const art=missionBackdrop(e,index);if(art)card.append(art);const ornament=document.createElement('span');ornament.className='missionCardFlourish';ornament.setAttribute('aria-hidden','true');card.append(ornament);const preview=document.createElement('span');preview.className='missionCardSummary';preview.textContent=e.text||'';body.append(preview)}card.append(body);if(category==='missions'){const badge=document.createElement('span');badge.className='missionSeal'+(e.done?' completed':'');badge.textContent=e.done?'✓ Completata':'◇ Da completare';card.append(badge);card.classList.toggle('missionCompleted',!!e.done)}if(notice)return card;
+function loreCardEntry(e,master,index,notice=false){const category=notice?'missions':loreTab;const card=document.createElement(notice?'span':'button');if(!notice)card.type='button';card.className='loreCard';if(loreTabsPrivate.has(category)&&e.locked&&!master){card.classList.add('loreLocked');card.disabled=true;card.setAttribute('aria-label','Scheda bloccata');const lock=document.createElement('span');lock.className='loreLockIcon';lock.setAttribute('aria-hidden','true');lock.append(loreLockIcon());card.append(lock);return card;}if(loreTabsPrivate.has(category)&&e.locked){const lock=document.createElement('span');lock.className='loreMasterLock';lock.append(loreLockIcon());lock.title='Nascosta ai giocatori';card.append(lock);}const cardName=e.title||'Senza titolo';card.setAttribute('aria-label',cardName);if(category!=='missions'&&e.photos?.[0]){const im=new Image();im.src=e.photos[0];im.alt='';im.draggable=false;card.append(im)}else card.classList.add('noPhoto');const body=document.createElement(notice?'span':'div');body.className='cardText';const title=document.createElement('strong');title.textContent=cardName;body.append(title);if(category==='missions'){const art=missionBackdrop(e,index);if(art)card.append(art);const ornament=document.createElement('span');ornament.className='missionCardFlourish';ornament.setAttribute('aria-hidden','true');card.append(ornament);const preview=document.createElement('span');preview.className='missionCardSummary';preview.textContent=e.text||'';body.append(preview)}card.append(body);if(category==='missions'){const badge=document.createElement('span');badge.className='missionSeal'+(e.done?' completed':'');badge.textContent=e.done?'✓ Completata':'◇ Da completare';const lock=card.querySelector('.loreMasterLock');if(lock)badge.append(lock);card.append(badge);card.classList.toggle('missionCompleted',!!e.done)}if(notice)return card;
   card.onclick=()=>{if(performance.now()<loreSuppressClickUntil)return;loreSelected=e.id;loreEditing=false;loreDraftNew=false;loreRender();$('loreDialog').scrollTop=0};if(!master)return card;const wrap=document.createElement('div');wrap.className='loreOrderItem';wrap.dataset.entryId=e.id;card.onkeydown=ev=>{if(!ev.altKey)return;const direction={ArrowLeft:-1,ArrowUp:-1,ArrowRight:1,ArrowDown:1}[ev.key];if(!direction)return;ev.preventDefault();const position=loreEntries().findIndex(x=>x.id===e.id);moveLoreEntry(e.id,position+direction);Array.from($('loreList').querySelectorAll('.loreOrderItem')).find(x=>x.dataset.entryId===e.id)?.querySelector('.loreCard')?.focus()};card.setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown');wrap.append(card);loreBindTouch(wrap,e);wrap.addEventListener('pointerdown',ev=>loreStartDrag(ev,wrap,e));wrap.addEventListener('dragstart',ev=>ev.preventDefault());return wrap}
 
 function lorePhotoRender(){const box=$('lorePhotos');if(loreTab==='missions'){box.hidden=true;box.replaceChildren();return}box.hidden=false;box.replaceChildren();if(!loreDraftPhotos.length&&!loreEditing){const p=document.createElement('p');p.className='loreNoImage';p.textContent='Nessuna immagine';box.append(p)}loreDraftPhotos.forEach((src,i)=>{const wrap=document.createElement('div'),im=new Image();im.src=src;im.alt='Immagine '+(i+1);im.onclick=()=>{$('photoFull').src=src;$('photoView').showModal()};wrap.append(im);if(loreCanEdit()&&loreEditing){const b=document.createElement('button');b.textContent='Rimuovi immagine';b.onclick=()=>{loreDraftPhotos.splice(i,1);lorePhotoRender()};wrap.append(b)}box.append(wrap)})}
@@ -1585,7 +1651,11 @@ function loreRender(){
  const list=$('loreList');list.dataset.category=loreTab;const missionIndex=loreTab==='missions'?visibleLoreIndex():undefined;
  list.replaceChildren();if(missionIndex){if(!entry&&!loreDraftNew)missionSections(list,entries,master,missionIndex)}else for(const e of entries)list.append(loreCardEntry(e,master));if(!entries.length&&!missionIndex){const p=document.createElement('p');p.className='emptyArchive';p.textContent=master?'Crea la prima scheda di questo archivio.':'Il Master non ha ancora pubblicato schede.';list.append(p)}
  if(!entry&&!loreDraftNew){loreSelected=null;loreEditing=false}const detail=!!loreSelected,edit=detail&&master&&loreEditing;
- $('loreLock').hidden=!master||edit||!entry||!loreTabsPrivate.has(loreTab);$('loreLock').replaceChildren(loreLockIcon(!!entry?.locked),document.createTextNode(entry?.locked?'Sblocca scheda':'Blocca scheda'));$('loreLock').setAttribute('aria-pressed',String(!!entry?.locked));$('loreLockField').hidden=!edit||!loreTabsPrivate.has(loreTab);$('loreLocked').checked=!!entry?.locked;
+ const missionLock=loreTab==='missions'&&detail&&!edit;
+ const lockBtn=$('loreLock'),lockLabel=entry?.locked?'Sblocca scheda':'Blocca scheda';
+ (missionLock?$('missionReadBadge'):$('loreBack')).after(lockBtn);
+ lockBtn.title=lockLabel;lockBtn.setAttribute('aria-label',lockLabel);
+ $('loreLock').hidden=!master||edit||!entry||!loreTabsPrivate.has(loreTab);$('loreLock').replaceChildren(loreLockIcon(!!entry?.locked),document.createTextNode(missionLock?'':lockLabel));$('loreLock').setAttribute('aria-pressed',String(!!entry?.locked));$('loreLockField').hidden=!edit||!loreTabsPrivate.has(loreTab);$('loreLocked').checked=!!entry?.locked;
  $('loreDialog').classList.toggle('archiveGrid',!detail);$('loreDialog').classList.toggle('missionArchive',loreTab==='missions');const readText=$('loreReadText'),media=$('loreMedia'),read=$('loreRead'),editor=$('loreEditor');let missionLayout=$('missionDetailLayout');if(loreTab==='missions'&&detail&&!edit){if(!missionLayout){missionLayout=document.createElement('div');missionLayout.id='missionDetailLayout';const copy=document.createElement('div');copy.className='missionDetailCopy';missionLayout.append(copy);editor.after(missionLayout);copy.append(read,readText);missionLayout.append(media)}}else{if(missionLayout){editor.before(read);missionLayout.before(media);media.after(readText);missionLayout.remove()}if(loreTab==='missions')media.before(readText);else media.after(readText)}$('archiveFloral').hidden=detail;$('missionReadStatus').hidden=!(detail&&!edit&&loreTab==='missions'&&entry);$('loreDetailNav').classList.toggle('missionReadNav',!$('missionReadStatus').hidden);$('missionDoneField').hidden=!(edit&&loreTab==='missions');$('missionDone').checked=!!entry?.done;$('missionToggleDone').hidden=!master;$('missionToggleDone').textContent=entry?.done?'Riapri missione':'Completa missione';$('missionReadBadge').textContent=entry?.done?'✓ Completata':'◇ Da completare';$('missionReadBadge').classList.toggle('completed',!!entry?.done);$('loreName').maxLength=loreTab==='missions'?120:100;$('loreLibrary').hidden=detail;$('loreDetail').hidden=!detail;if(!detail){fitLoreArchive();requestAnimationFrame(fitLoreArchive);}$('loreRead').hidden=edit;$('loreReadText').hidden=edit;$('loreFloralFooter').hidden=edit;$('loreEditor').hidden=!edit;$('loreEdit').hidden=!master||edit;$('loreActions').hidden=!edit;$('loreUpload').hidden=!edit||loreTab==='missions';$('loreDelete').hidden=loreDraftNew;$('loreMentions').hidden=edit;$('loreMedia').classList.toggle('editing',edit);$('lorePhotos').hidden=loreTab==='missions';$('loreFeedback').textContent='';
  if(detail){$('loreReadTitle').textContent=entry?.title||'';$('loreReadText').textContent=entry?.text||'';$('loreName').value=entry?.title||'';$('loreAliases').value=(Array.isArray(entry?.aliases)?entry.aliases:[]).join(', ');$('loreText').value=entry?.text||'';loreDraftPhotos=loreTab==='missions'?[]:[...(entry?.photos||[])];loreDraftDocs=[...(entry?.documents||[])];lorePhotoRender();loreDocRender();if(!edit){loreRenderMentions(entry,missionIndex);if(missionLayout&&missionIndex){const copy=missionLayout.firstElementChild;copy.querySelector('.questArt')?.remove();const art=missionBackdrop(entry,missionIndex);if(art)copy.prepend(art)}}}
 }
@@ -2112,6 +2182,7 @@ for(const layer of document.querySelectorAll('.auroraAtmosphere')){
 </script>
 </body>
 </html>
+
 
 
 
